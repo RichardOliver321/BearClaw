@@ -114,6 +114,8 @@ blockquote{margin:0;font-family:"Alfa Slab One",Rockwell,Georgia,serif;font-size
 .hatcard>svg{max-width:220px;justify-self:end;width:100%}
 .srow{border-top:1px solid var(--line);padding:10px 0;display:grid;gap:6px;grid-template-columns:minmax(0,1fr)}.srow>div{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.srow>div label{font-size:14px;color:var(--soft)}
 .avs{display:flex;flex:none}.avs .av+.av{margin-left:-12px;box-shadow:0 0 0 2px var(--card)}
+.album+.album{border-top:2px solid var(--line);padding-top:20px}.album h2 a{text-decoration:none}.album h2 a:hover{text-decoration:underline}
+.pic span:empty{display:none}
 
 </style>
 </head>
@@ -540,15 +542,30 @@ function frame(url) { // a still from a video, for its tile
   });
 }
 const b64 = u => u.slice(u.indexOf(',') + 1);
+/* The day a JPEG was taken, from the camera's own notes. Shrinking the picture drops them, so read them first. */
+async function takenOn(file) {
+  try {
+    const v = new DataView(await file.slice(0, 262144).arrayBuffer()); if (v.getUint16(0) !== 0xFFD8) return null;
+    for (let p = 2; p + 10 < v.byteLength && v.getUint8(p) === 0xFF; p += 2 + v.getUint16(p + 2)) {
+      if (v.getUint16(p) !== 0xFFE1 || v.getUint32(p + 4) !== 0x45786966) continue;
+      const t = p + 10, le = v.getUint16(t) === 0x4949, u16 = o => v.getUint16(o, le), u32 = o => v.getUint32(o, le);
+      const find = (dir, tag) => { for (let i = 0, n = u16(dir); i < n; i++) if (u16(dir + 2 + i * 12) === tag) return dir + 10 + i * 12; return null; };
+      const sub = find(t + u32(t + 4), 0x8769), at = sub && find(t + u32(sub), 0x9003); if (!at) return null;
+      let s = ''; for (let i = 0; i < 10; i++) s += String.fromCharCode(v.getUint8(t + u32(at) + i));
+      const d = s.replace(/:/g, '-'); return E.parseDate(d) && d <= today() ? d : null;
+    }
+  } catch { } return null;
+}
 async function store(file, extra) {
   const video = file.type.startsWith('video/');
   if (video && file.size > 20 * 1048576) throw new Error('That video is over 20 MB. Put it on YouTube (unlisted) or Google Photos and paste the link instead.');
+  const taken = await takenOn(file), game = docs.matches[extra.matchId];
   const raw = await readUrl(file), big = video ? raw : await shrink(raw, 2200), small = video ? await frame(raw) : await shrink(big, 360, .7);
   let ids;
   if (DEMO) { ids = { fileId: 'd' + uid() }; if (small) ids.thumbId = 't' + uid(); }
   else ids = await call('upload', { name: extra.caption || file.name, mime: video ? file.type : 'image/jpeg', data: b64(big), thumb: small && b64(small) });
   files.set(ids.fileId, big); dbPut(ids.fileId, big); if (small) { files.set(ids.thumbId, small); dbPut(ids.thumbId, small); }
-  return { id: uid(), kind: video ? 'video' : 'photo', date: today(), made: Date.now(), by: me, ...extra, ...ids };
+  return { id: uid(), kind: video ? 'video' : 'photo', date: taken || (game ? game.date : today()), made: Date.now(), by: me, ...extra, ...ids };
 }
 
 /* ---------- small pieces ---------- */
@@ -622,6 +639,16 @@ const mediaBy = f => Object.values(docs.media).filter(f).sort((a, b) => String(b
 const installed = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const phone = () => (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) ? 'ios' : /Android/.test(navigator.userAgent) ? 'android' : 'other');
 const myLink = pid => location.href.split('#')[0] + '#join=' + code + '&me=' + pid;
+/* One album per match, and one per month for anything without a match. Newest first. */
+function albums(l) {
+  const by = new Map();
+  l.forEach(x => {
+    const m = docs.matches[x.matchId], ym = /^\d{4}-\d\d/.test(x.date || '') ? x.date.slice(0, 7) : '', k = m ? 'm' + m.id : ym;
+    if (!by.has(k)) by.set(k, { m, at: m ? m.date : x.date || '', list: [], title: m ? esc(m.name) : ym ? new Date(+ym.slice(0, 4), ym.slice(5) - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : 'No date' });
+    by.get(k).list.push(x);
+  });
+  return [...by.values()].sort((a, b) => String(b.at).localeCompare(String(a.at))).map(g => `<section class="album"><div class="row between wrap"><h2>${g.m ? `<a href="#match-${g.m.id}">${g.title}</a>` : g.title}</h2><span class="soft sm">${g.m ? day(g.m.date) + ', ' : ''}${plural(g.list.length, 'item')}</span></div>${pics(g.list)}</section>`).join('');
+}
 const VIEWS = {
   /* The sign-in link opens here and stays in the address bar, so a home screen icon or bookmark made now carries the sign-in with it. */
   join() {
@@ -691,7 +718,7 @@ const VIEWS = {
   },
   photos() {
     const l = mediaBy(x => ui.kind === 'all' || x.kind === ui.kind);
-    return `<div class="row between"><h1>Photos and videos</h1>${btn('media', 'Add')}</div><div class="seg" role="group" aria-label="Show">${[['all', 'All'], ['photo', 'Photos'], ['video', 'Videos'], ['scorecard', 'Scorecards']].map(([k, t]) => `<button class="${ui.kind === k ? 'on' : ''}" aria-pressed="${ui.kind === k}" data-a="kind:${k}">${t}</button>`).join('')}</div>${l.length ? pics(l) : empty('Nothing here yet.')}`;
+    return `<div class="row between"><h1>Photos and videos</h1>${btn('media', 'Add')}</div><div class="seg" role="group" aria-label="Show">${[['all', 'All'], ['photo', 'Photos'], ['video', 'Videos'], ['scorecard', 'Scorecards']].map(([k, t]) => `<button class="${ui.kind === k ? 'on' : ''}" aria-pressed="${ui.kind === k}" data-a="kind:${k}">${t}</button>`).join('')}</div>${l.length ? albums(l) : empty('Nothing here yet.')}`;
   },
   quotes() {
     const l = Object.values(docs.quotes).sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.made || 0) - (a.made || 0));
