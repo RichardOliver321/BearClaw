@@ -113,6 +113,7 @@ blockquote{margin:0;font-family:"Alfa Slab One",Rockwell,Georgia,serif;font-size
 .bars.many a{max-width:none}
 .hatcard>svg{max-width:220px;justify-self:end;width:100%}
 .srow{border-top:1px solid var(--line);padding:10px 0;display:grid;gap:6px;grid-template-columns:minmax(0,1fr)}.srow>div{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.srow>div label{font-size:14px;color:var(--soft)}
+.avs{display:flex;flex:none}.avs .av+.av{margin-left:-12px;box-shadow:0 0 0 2px var(--card)}
 
 </style>
 </head>
@@ -239,12 +240,15 @@ const Engine = (() => {
     ps.forEach(p => { tot[p].blank = live.every(c => c.by[p].imported && c.by[p].noSf && c.by[p].noBp); });
     // An old result where only the shots are known: fewest shots wins.
     const shots = played && (match.past || match.imported) && ps.every(p => tot[p].blank && tot[p].gross > 0), score = p => (shots ? -tot[p].gross : tot[p].total);
-    const won = ps.includes(match.setWin) ? match.setWin : null, lost = ps.includes(match.setLose) ? match.setLose : null;
-    const rank = [...ps].sort((a, b) => (b === won) - (a === won) || score(b) - score(a) || (a === lost) - (b === lost));
-    const top = played ? edge(ps, score, 1) : [], low = played ? edge(ps, score, -1) : [];
+    const won = [].concat(match.setWin || []).filter(p => ps.includes(p)), lost = ps.includes(match.setLose) ? match.setLose : null;
+    const rank = [...ps].sort((a, b) => won.includes(b) - won.includes(a) || score(b) - score(a) || (a === lost) - (b === lost));
+    const top = played ? edge(ps, score, 1) : [];
     const pick = (list, chosen) => (list.length === 1 ? list[0] : list.includes(chosen) ? chosen : null);
-    const place = {}; rank.forEach(p => { place[p] = (won ? (p === won ? 1 : 1 + ps.filter(q => q === won || score(q) > score(p)).length) : 1 + ps.filter(q => score(q) > score(p)).length); });
-    return { tot, rounds: out, rank, place, top, low, played, shots, known: played || !!won || !!lost, winner: won || pick(top, match.winPick), loser: lost || (match.past && pick(low, match.losePick) === won ? null : pick(low, match.losePick)) };
+    const place = {}; rank.forEach(p => { place[p] = (won.length ? (won.includes(p) ? 1 : 1 + ps.filter(q => won.includes(q) || score(q) > score(p)).length) : 1 + ps.filter(q => score(q) > score(p)).length); });
+    // A tie for first is a shared win, unless a play-off winner was picked. Winners never get the hat.
+    const one = pick(top, match.winPick), winners = won.length ? won : one ? [one] : top;
+    const low = played ? edge(ps, score, -1).filter(p => !winners.includes(p)) : [];
+    return { tot, rounds: out, rank, place, top, low, played, shots, known: played || won.length > 0 || !!lost, winners, loser: lost || pick(low, match.losePick) };
   }
 
   /* Everything at once, oldest match first, so each match knows who arrived wearing the hat. */
@@ -271,7 +275,7 @@ const Engine = (() => {
       const c = sea.calc[m.id];
       m.players.forEach(p => {
         const o = out[p]; if (!o || !c.known) return;
-        if (m.status === 'done') { o.matches++; if (c.winner === p) o.wins++; }
+        if (m.status === 'done') { o.matches++; if (c.winners.includes(p)) o.wins++; }
         c.rounds.forEach(x => {
           const b = x.by[p]; if (!x.played || !(b.played || b.imported || x.events.some(e => e.pid === p))) return;
           const at = { m: m.id, r: x.round.id };
@@ -552,6 +556,8 @@ const P = id => docs.players[id], nameOf = (id, no = 'Former player') => (P(id) 
 const first = id => nameOf(id).split(' ').length > 1 && Object.values(docs.players).filter(p => p.name.split(' ')[0] === nameOf(id).split(' ')[0]).length < 2 ? nameOf(id).split(' ')[0] : nameOf(id);
 const color = c => (/^#[\da-f]{6}$/i.test(c) ? c : COLORS[0]);
 const av = (id, cls = '') => { const p = P(id) || { name: '?' }, pic = /^data:image\/(jpeg|png|webp);base64,[\w+/=]+$/.test(p.photo || ''); return `<span class="av ${cls}" aria-hidden="true" style="background-color:${color(p.color)}${pic ? `;background-image:url(${p.photo})` : ''}">${pic ? '' : esc(p.name[0])}</span>`; };
+const names = l => { const n = l.map(p => nameOf(p)); return n.length < 2 ? n.join('') : n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1]; };
+const avs = (l, cls) => `<span class="avs">${l.map(p => av(p, cls)).join('')}</span>`;
 const people = () => Object.values(docs.players).sort((a, b) => a.name.localeCompare(b.name));
 const roundsOf = m => Object.values(docs.rounds).filter(r => r.matchId === m).sort((a, b) => a.no - b.no);
 const btn = (a, text, cls = '') => `<button type="button" class="btn ${cls}" data-a="${a}">${text}</button>`;
@@ -603,11 +609,11 @@ const go = h => { if (location.hash === '#' + h) render(); else location.hash = 
 /* What we know: an old result may have only some of the three numbers. */
 const parts = (b, blank) => [blank || b.noSf ? '' : b.sf + ' Stableford', blank || b.noBp ? '' : sign(b.bp) + ' bear', b.gross ? plural(b.gross, 'shot') : ''].filter(Boolean).join(', ') || 'No score recorded';
 function board(c, m, link) {
-  return `<div class="board">${c.rank.map(p => `<${link ? `a href="#player-${p}"` : 'div'} class="line ${(c.played && c.place[p] === 1) || (!c.played && c.winner === p) ? 'first' : ''}"><span class="b">${c.played ? c.place[p] : c.winner === p ? 1 : '–'}</span>${av(p)}<span class="nm">${esc(nameOf(p))}${c.played || !c.known ? `<br><span class="soft sm">${parts(c.tot[p], c.tot[p].blank)}</span>` : c.winner === p ? '<br><span class="soft sm">Winner</span>' : ''}</span><span class="big">${!c.played && c.known ? '' : c.shots ? c.tot[p].gross : c.tot[p].blank ? '–' : c.tot[p].total}</span></${link ? 'a' : 'div'}>`).join('')}</div>`;
+  return `<div class="board">${c.rank.map(p => `<${link ? `a href="#player-${p}"` : 'div'} class="line ${(c.played && c.place[p] === 1) || (!c.played && c.winners.includes(p)) ? 'first' : ''}"><span class="b">${c.played ? c.place[p] : c.winners.includes(p) ? 1 : '–'}</span>${av(p)}<span class="nm">${esc(nameOf(p))}${c.played || !c.known ? `<br><span class="soft sm">${parts(c.tot[p], c.tot[p].blank)}</span>` : c.winners.includes(p) ? '<br><span class="soft sm">Winner</span>' : ''}</span><span class="big">${!c.played && c.known ? '' : c.shots ? c.tot[p].gross : c.tot[p].blank ? '–' : c.tot[p].total}</span></${link ? 'a' : 'div'}>`).join('')}</div>`;
 }
 const matchCard = m => {
   const c = season().calc[m.id], n = roundsOf(m.id), where = [...new Set(n.map(r => r.courseName).filter(Boolean))];
-  return `<a class="card stack tight" href="#match-${m.id}"><div class="row between"><span class="soft sm">${day(m.date)}</span>${m.status === 'done' ? '' : '<span class="chip live">In play</span>'}</div><h2>${esc(m.name)}</h2><p class="soft sm">${n.length ? plural(n.length, 'round') + (where.length ? ' at ' + esc(where.join(', ')) : '') : m.past ? 'Result only' : 'No rounds yet'}</p>${m.status === 'done' && c.winner ? `<p class="row">${av(c.winner)}<span><b>${esc(nameOf(c.winner))}</b> won the Bear Claw</span></p>` : c.played ? `<p class="row">${av(c.rank[0])}<span><b>${esc(nameOf(c.rank[0]))}</b> leads on ${c.tot[c.rank[0]].total}</span></p>` : ''}</a>`;
+  return `<a class="card stack tight" href="#match-${m.id}"><div class="row between"><span class="soft sm">${day(m.date)}</span>${m.status === 'done' ? '' : '<span class="chip live">In play</span>'}</div><h2>${esc(m.name)}</h2><p class="soft sm">${n.length ? plural(n.length, 'round') + (where.length ? ' at ' + esc(where.join(', ')) : '') : m.past ? 'Result only' : 'No rounds yet'}</p>${m.status === 'done' && c.winners.length ? `<p class="row">${avs(c.winners)}<span><b>${esc(names(c.winners))}</b> ${c.winners.length > 1 ? 'shared' : 'won'} the Bear Claw</span></p>` : c.played ? `<p class="row">${av(c.rank[0])}<span><b>${esc(nameOf(c.rank[0]))}</b> leads on ${c.tot[c.rank[0]].total}</span></p>` : ''}</a>`;
 };
 const quoteCard = q => `<div class="card stack tight"><blockquote>“${esc(q.text)}”</blockquote><div class="row">${av(q.pid)}<span class="grow sm"><b>${esc(nameOf(q.pid, 'Somebody'))}</b><br><span class="soft">${docs.matches[q.matchId] ? esc(docs.matches[q.matchId].name) : day(q.date)}</span></span><button class="link sm" data-a="quote:${q.id}">Edit</button></div></div>`;
 const pics = list => `<div class="pics">${list.map(m => `<button class="pic" data-a="view:${m.id}" aria-label="Open ${esc(m.caption || m.kind)}">${paw}${m.thumbId ? `<img hidden data-f="${esc(m.thumbId)}" alt="" style="position:relative">` : ''}<span>${m.kind === 'photo' ? '' : m.kind === 'scorecard' ? 'Scorecard. ' : 'Video. '}${esc(m.caption)}</span></button>`).join('')}</div>`;
@@ -624,9 +630,9 @@ const VIEWS = {
     return `<div class="card stack" style="max-width:560px;margin:0 auto;width:100%;text-align:center;justify-items:center"><img src="${TROPHY}" alt="" style="height:190px"><h1>You’re in, ${esc(first(me))}</h1><p><b>Do this once and you won’t need the code again.</b></p><p>${how}</p><p class="soft sm">Do it from this page, because the address holds your sign-in. Open Bear Claw from that ${phone() === 'other' ? 'bookmark' : 'icon'} from now on.</p>${btn('kept', 'Carry on')}</div>`;
   },
   home() {
-    const s = season(), live = s.list.filter(m => m.status !== 'done').pop(), done = s.list.filter(m => m.status === 'done'), last = done[done.length - 1], champ = last && s.calc[last.id].winner;
+    const s = season(), live = s.list.filter(m => m.status !== 'done').pop(), done = s.list.filter(m => m.status === 'done'), last = done[done.length - 1], champ = last ? s.calc[last.id].winners : [];
     const qs = Object.values(docs.quotes), q = qs.length ? qs[Math.floor(Date.now() / 864e5) % qs.length] : null;
-    return `<div class="hero"><div class="say"><h1>Bear Claw</h1>${champ ? `<p class="row">${av(champ, 'm')}<span>Held by<br><b>${esc(nameOf(champ))}</b></span></p>` : '<p>Nobody has won it yet.</p>'}${live ? `<a class="btn red" href="#match-${live.id}">Keep scoring</a>` : btn('match', 'Start a match', 'red')}</div><div class="fl"><img class="t" src="${TROPHY}" alt="The Bear Claw trophy: a steel bear paw on a wooden golf club"><div class="sh"></div></div></div>
+    return `<div class="hero"><div class="say"><h1>Bear Claw</h1>${champ.length ? `<p class="row">${avs(champ, champ.length > 1 ? '' : 'm')}<span>${champ.length > 1 ? 'Shared by' : 'Held by'}<br><b>${esc(names(champ))}</b></span></p>` : '<p>Nobody has won it yet.</p>'}${live ? `<a class="btn red" href="#match-${live.id}">Keep scoring</a>` : btn('match', 'Start a match', 'red')}</div><div class="fl"><img class="t" src="${TROPHY}" alt="The Bear Claw trophy: a steel bear paw on a wooden golf club"><div class="sh"></div></div></div>
     <div class="two"><div class="stack">${live ? `<section><div class="row between wrap"><h2>${esc(live.name)}</h2><span class="chip live">In play</span></div>${board(s.calc[live.id], live, true)}</section>` : last ? `<section><h2>${esc(last.name)}</h2>${board(s.calc[last.id], last, true)}</section>` : empty('Start your first match, or bring in your old results.', btn('match', 'Start a match') + btn('past', 'Add a past match', 'alt'))}</div>
     <div class="stack">${s.hat ? `<a href="#hat" class="hatcard" style="text-decoration:none"><div><span class="soft">Wearing the Bear Tit Hat</span><h2>${esc(nameOf(s.hat))}</h2></div>${hat}</a>` : ''}${q ? quoteCard(q) : ''}</div></div>`;
   },
@@ -638,7 +644,7 @@ const VIEWS = {
     const m = docs.matches[id]; if (!m) return empty('That match is gone.', '<a class="btn" href="#matches">All matches</a>');
     const c = season().calc[id], done = m.status === 'done', md = mediaBy(x => x.matchId === id), qs = Object.values(docs.quotes).filter(q => q.matchId === id);
     return `<div class="row between wrap"><div><p class="soft">${day(m.date)}${m.imported || m.past ? ', past result' : ''}</p><h1>${esc(m.name)}</h1></div><div class="row wrap">${m.past ? btn('past:' + id, 'Edit result', 'alt') : btn('match:' + id, 'Edit', 'alt') + (done ? btn('reopen:' + id, 'Reopen', 'alt') : '')}</div></div>${m.notes ? `<p>${esc(m.notes)}</p>` : ''}
-    <div class="two"><div class="stack"><section>${done ? `<p class="row wrap">${c.winner ? `<span class="chip">${esc(nameOf(c.winner))} won</span>` : '<span class="chip">No winner recorded</span>'}${c.loser ? `<span class="chip pk">${esc(nameOf(c.loser))} got the hat</span>` : ''}</p>` : ''}${board(c, m, true)}</section>
+    <div class="two"><div class="stack"><section>${done ? `<p class="row wrap">${c.winners.length ? `<span class="chip">${esc(names(c.winners))} ${c.winners.length > 1 ? 'shared the win' : 'won'}</span>` : '<span class="chip">No winner recorded</span>'}${c.loser ? `<span class="chip pk">${esc(nameOf(c.loser))} got the hat</span>` : ''}</p>` : ''}${done && !c.loser && c.low.length > 1 && m.losePick !== 'none' ? `<div class="card stack"><span>${esc(names(c.low))} tied for last. Who wears the pink hat?</span><span class="row wrap">${c.low.map(p => btn(`lose:${id}:${p}`, esc(first(p)), 'alt')).join('')}${btn('spinfor:lose:' + id, 'Spin for it')}${btn(`lose:${id}:none`, 'Nobody', 'alt')}</span></div>` : ''}${board(c, m, true)}</section>
     <section><div class="row between"><h2>Rounds</h2>${done && !m.past ? '' : btn('round:' + id, 'Add round', m.past ? 'alt' : '')}</div>${c.rounds.map(x => `<a class="card" href="#round-${x.round.id}"><div class="row between"><h3>Round ${x.round.no}: ${esc(x.round.courseName || 'Course not set')}</h3><span class="soft sm">${x.round.part === 'front' ? 'Front 9' : x.round.part === 'back' ? 'Back 9' : ''}</span></div>${x.played ? `<p class="sm">${[...m.players].sort((a, b) => x.by[b].total - x.by[a].total).map(p => `${esc(first(p))} <b>${x.by[p].imported && x.by[p].noSf && x.by[p].noBp ? x.by[p].gross || '–' : x.by[p].total}</b>`).join(' &nbsp; ')}</p>` : '<p class="soft sm">Not started</p>'}</a>`).join('') || `<p class="soft">${m.past ? 'No scores recorded, just the result.' : 'Add the first round to start scoring.'}</p>`}${!done && c.played ? btn('finish:' + id, 'Finish match and hand out the hat', 'red') : ''}</section></div>
     <div class="stack"><section><div class="row between"><h2>Rules we played</h2>${btn('addrule:' + id, 'Add rule', 'alt')}</div>${ruleList(m.rules, id)}</section>
     <section><div class="row between"><h2>Photos</h2>${btn('media::' + id, 'Add', 'alt')}</div>${md.length ? pics(md) : '<p class="soft">None yet.</p>'}</section>
@@ -666,17 +672,17 @@ const VIEWS = {
     return `<div class="row wrap">${av(id, 'l')}<div class="grow"><h1>${esc(p.name)}</h1><p class="soft">${p.nick ? esc(p.nick) + '. ' : ''}Handicap ${p.hcp ?? 'not set'}${s.hat === id ? '. Currently in the pink hat' : ''}</p></div>${btn('player:' + id, 'Edit profile', 'alt')}</div>
     <div class="stats">${st(o.wins, 'Bear Claw wins')}${st(o.matches, 'Matches finished')}${st(o.hats, 'Pink hats')}${st(sign(o.bp), 'Bear Points, all time')}${o.sfN ? st((o.sf / o.sfN).toFixed(1), 'Average Stableford, 18 holes') : ''}${link(o.best, 'Best Stableford')}${link(o.low, 'Lowest gross, 18 holes')}${link(o.bestBp, 'Most Bear Points in a round')}</div>
     <div class="two"><div class="stack">${f.length ? `<section class="card"><h3>Stableford points, last ${plural(f.length, 'round')} (best ${top})</h3><div class="bars ${f.length > 6 ? 'many' : ''}">${f.map(x => `<a href="#round-${x.r}" style="height:${Math.max(2, x.sf / top * 100)}%" data-t="${esc(x.name)}: ${x.sf}" aria-label="${esc(x.name)}: ${x.sf} points"></a>`).join('')}</div><div class="row between soft sm"><span>${day(f[0].date)}</span><span>${f.length > 1 ? day(f[f.length - 1].date) : ''}</span></div></section>` : ''}
-    <section><h2>Matches</h2>${ms.map(m => { const c = s.calc[m.id]; return `<a class="line" style="grid-template-columns:44px minmax(0,1fr) auto" href="#match-${m.id}"><span class="big">${c.played ? ['', '1st', '2nd', '3rd'][c.place[id]] || c.place[id] + 'th' : c.winner === id ? '1st' : '–'}</span><span class="nm">${esc(m.name)}<br><span class="soft sm">${day(m.date)}</span></span><span class="r sm">${c.played ? parts(c.tot[id], c.tot[id].blank).replace(', ', '<br>') : 'Result only'}</span></a>`; }).join('') || '<p class="soft">No matches yet.</p>'}</section></div>
+    <section><h2>Matches</h2>${ms.map(m => { const c = s.calc[m.id]; return `<a class="line" style="grid-template-columns:44px minmax(0,1fr) auto" href="#match-${m.id}"><span class="big">${c.played ? ['', '1st', '2nd', '3rd'][c.place[id]] || c.place[id] + 'th' : c.winners.includes(id) ? '1st' : '–'}</span><span class="nm">${esc(m.name)}<br><span class="soft sm">${day(m.date)}</span></span><span class="r sm">${c.played ? parts(c.tot[id], c.tot[id].blank).replace(', ', '<br>') : 'Result only'}</span></a>`; }).join('') || '<p class="soft">No matches yet.</p>'}</section></div>
     <div class="stack"><section class="card"><h3>What they win and lose points for</h3>${Object.entries(o.keys).filter(([k]) => k !== 'adj').sort((a, b) => b[1] - a[1]).map(([k, n]) => `<div class="row between"><span>${esc(keys[k] || k)}</span><b>${n}</b></div>`).join('') || '<p class="soft">Nothing yet.</p>'}</section>${fav.length ? `<section class="card"><h3>Courses played</h3>${fav.map(([k, n]) => `<div class="row between"><span>${esc(k)}</span><span>${plural(n, 'round')}</span></div>`).join('')}</section>` : ''}${qs.map(quoteCard).join('')}${md.length ? pics(md) : ''}</div></div>`;
   },
   hall() {
     const s = season(), st = Object.values(E.stats(docs, s)).filter(o => P(o.pid));
     const rec = (title, f, unit, low) => { const l = st.map(o => [o.pid, f(o)]).filter(x => x[1] != null && (low || x[1] > 0)); if (!l.length) return ''; const v = (low ? Math.min : Math.max)(...l.map(x => x[1])), w = l.filter(x => x[1] === v).map(x => x[0]); return `<div class="card row">${av(w[0], 'm')}<div class="grow"><span class="soft sm">${title}</span><br><b>${esc(w.map(x => nameOf(x)).join(' and '))}</b></div><div class="r"><span class="big" style="font-size:30px">${v}</span>${unit ? `<br><span class="soft sm">${unit}</span>` : ''}</div></div>`; };
-    const champs = [...s.list].reverse().filter(m => m.status === 'done' && s.calc[m.id].winner), pl = Object.values(docs.plaques);
+    const champs = [...s.list].reverse().filter(m => m.status === 'done' && s.calc[m.id].winners.length), pl = Object.values(docs.plaques);
     const k = n => o => o.keys[n] || 0;
     return `<div class="row between wrap"><h1>Hall of fame</h1>${btn('plaque', 'Add a plaque')}</div><div class="grid">${rec('Most Bear Claw wins', o => o.wins, 'wins')}${rec('Most Bear Points, all time', o => o.bp)}${rec('Most Bear Points in a round', o => o.bestBp && o.bestBp.v)}${rec('Best Stableford round', o => o.best && o.best.v, 'points')}${rec('Lowest gross, 18 holes', o => o.low && o.low.v, 'shots', true)}${rec('King of the long drive', k('drive'), 'drives')}${rec('Closest to the pin', k('pin'), 'pins')}${rec('Beach bear (sandies)', k('sandy'), 'sandies')}${rec('Most pink balls lost', k('pink'), 'balls')}${rec('Most time in the pink hat', o => o.hats, 'hats')}</div>
     ${pl.length ? `<section><h2>Plaques</h2><div class="grid">${pl.map(x => `<div class="card stack tight"><div class="row">${av(x.pid)}<b class="grow">${esc(nameOf(x.pid, 'Everyone'))}</b><button class="link sm" data-a="plaque:${x.id}">Edit</button></div><h2>${esc(x.name)}</h2><p>${esc(x.text)}</p><p class="soft sm">${day(x.date)}</p></div>`).join('')}</div></section>` : ''}
-    <section><h2>Champions</h2>${champs.map(m => `<a class="line" style="grid-template-columns:36px minmax(0,1fr) auto" href="#match-${m.id}">${av(s.calc[m.id].winner)}<span class="nm">${esc(nameOf(s.calc[m.id].winner))}</span><span class="r sm">${esc(m.name)}<br><span class="soft">${day(m.date)}</span></span></a>`).join('') || empty('Finish a match and the winner goes here.')}</section>`;
+    <section><h2>Champions</h2>${champs.map(m => `<a class="line" style="grid-template-columns:auto minmax(0,1fr) auto" href="#match-${m.id}">${avs(s.calc[m.id].winners)}<span class="nm">${esc(names(s.calc[m.id].winners))}</span><span class="r sm">${esc(m.name)}<br><span class="soft">${day(m.date)}</span></span></a>`).join('') || empty('Finish a match and the winner goes here.')}</section>`;
   },
   hat() {
     const s = season(), l = [...s.hats].reverse(), unsigned = l.filter(h => !(h.sign && h.sign.signature));
@@ -781,11 +787,12 @@ const A = {
   shut, tab(k) { ui.tab = k; render(); }, kind(k) { ui.kind = k; render(); }, hole(h, jump) { ui.hole = +h; if (jump) ui.tab = 'hole'; render(); },
   wheel(k) { ui.spin = k; ui.won = ''; render(); }, spin, nofor() { ui.for = null; ui.won = ''; render(); },
   spinfor(what, id) {
+    if (what === 'lose') { ui.for = { what, id, text: 'Spinning for the pink hat', list: season().calc[id].low.map(p => ({ t: nameOf(p), v: p, c: color((P(p) || {}).color) })) }; ui.won = ''; return go('spin'); }
     const r = docs.rounds[id], m = docs.matches[r.matchId], c = season().calc[m.id].rounds.find(x => x.round.id === id);
     ui.for = what === 'double' ? { what, id, text: 'Spinning for the double hole', list: E.holesOf(r).map(h => ({ t: 'Hole ' + h, v: h })) } : { what, id, text: 'Spinning for the Bear Tit', list: c.titTied.map(p => ({ t: nameOf(p), v: p, c: color((P(p) || {}).color) })) };
     ui.won = ''; go('spin');
   },
-  usespin() { const f = ui.for; ui.for = null; ui.won = ''; commit([set('rounds', f.id, [f.what === 'double' ? 'doubleHole' : 'tit'], ui.hit)], true); ui.tab = 'hole'; go('round-' + f.id); },
+  usespin() { const f = ui.for; ui.for = null; ui.won = ''; if (f.what === 'lose') { A.lose(f.id, ui.hit); return go('match-' + f.id); } commit([set('rounds', f.id, [f.what === 'double' ? 'doubleHole' : 'tit'], ui.hit)], true); ui.tab = 'hole'; go('round-' + f.id); },
   score(r, p, h, v) { commit([set('rounds', r, ['scores', p, h], +v)]); },
   step(r, p, h, d) { const R = docs.rounds[r], s = ((R.scores || {})[p] || {})[h]; const v = s == null ? R.par[h - 1] + (d > 0 ? 0 : -1) : s + +d; commit([set('rounds', r, ['scores', p, h], v < 0 ? null : Math.min(v, 20))]); },
   claim(r, rule, h, p) {
@@ -794,6 +801,7 @@ const A = {
   },
   pink(r, h, p) { commit([set('rounds', r, ['pinkLost', h], (docs.rounds[r].pinkLost || {})[h] ? null : p)]); },
   double(r, h) { commit([set('rounds', r, ['doubleHole'], +h || null)]); },
+  lose(m, p) { commit([set('matches', m, ['losePick'], p)]); },
   tit(r, p) { commit([set('rounds', r, ['tit'], p)]); }, boost(r, p) { commit([set('rounds', r, ['boost'], p)]); },
   match(id) {
     const m = docs.matches[id], rl = Object.values(docs.rules);
@@ -845,21 +853,21 @@ const A = {
   },
   /* An old match: the overall scores if you have them, or just who won. */
   past(id) {
-    const m = docs.matches[id], rs = m ? roundsOf(id) : [], r = rs[0], many = rs.length > 1, ps = people(), names = ps.map(p => [p.id, p.name]);
+    const m = docs.matches[id], rs = m ? roundsOf(id) : [], r = rs[0], many = rs.length > 1, ps = people(), list = ps.map(p => [p.id, p.name]);
     form({
-      title: m ? 'Edit result' : 'Add a past match', value: m ? { ...m, course: r ? r.courseName : '' } : {}, save: m ? 'Save' : 'Add match',
+      title: m ? 'Edit result' : 'Add a past match', value: m ? { ...m, course: r ? r.courseName : '', setWin: [].concat(m.setWin || []) } : {}, save: m ? 'Save' : 'Add match',
       fields: [{ k: 'name', label: 'Name', req: 1, ph: 'Winter Growl' }, { k: 'date', label: 'Date', type: 'date', req: 1, hint: 'Not sure? Pick the closest you can remember.' }, ...(many ? [] : [{ k: 'course', label: 'Golf course, if you know it' }]),
         { type: 'html', html: `<div class="stack tight"><h3>Who played${many ? '' : ', and their overall scores'}</h3><p class="soft sm">${many ? 'This match has several rounds. Change the scores inside each round.' : 'Leave the scores blank if you don’t have them, and pick the winner below.'}</p>${ps.map(p => scoreRow(p.id, r && (r.totals || {})[p.id], m ? m.players.includes(p.id) : !p.away, many)).join('')}</div>` },
-        { k: 'setWin', label: 'Who won the Bear Claw?', type: 'select', options: [['', 'Work it out from the scores'], ...names] }, { k: 'setLose', label: 'Who got the pink hat?', type: 'select', options: [['', 'Work it out, or not known'], ...names] }, { k: 'notes', label: 'Notes', type: 'area' }],
+        { k: 'setWin', label: 'Who won the Bear Claw? Tick everyone who tied for first, or nobody to work it out from the scores.', type: 'multi', options: list }, { k: 'setLose', label: 'Who got the pink hat?', type: 'select', options: [['', 'Work it out, or not known'], ...list] }, { k: 'notes', label: 'Notes', type: 'area' }],
       onSave(v, el) {
         const played = ps.filter(p => el.elements['in' + p.id].checked).map(p => p.id), tot = {};
         if (!many) played.forEach(p => { const t = readRow(el, p); if (t) tot[p] = t; });
         if (!played.length) throw new Error('Tick who played.');
-        if (v.setWin && !played.includes(v.setWin)) throw new Error(nameOf(v.setWin) + ' won, so tick them as a player too.');
+        const odd = v.setWin.find(p => !played.includes(p)); if (odd) throw new Error(nameOf(odd) + ' won, so tick them as a player too.');
         if (v.setLose && !played.includes(v.setLose)) throw new Error(nameOf(v.setLose) + ' got the hat, so tick them as a player too.');
-        if (v.setWin && v.setWin === v.setLose) throw new Error('The winner can’t also get the hat.');
-        const any = Object.keys(tot).length > 0; if (!any && !v.setWin && !many) throw new Error('Add some scores, or pick who won.');
-        const mid = m ? id : uid(), ops = [put('matches', { made: Date.now(), rules: [E.clone(E.RULES[0])], ...m, id: mid, name: v.name, date: v.date, notes: v.notes, players: played, setWin: v.setWin || null, setLose: v.setLose || null, status: 'done', past: true })];
+        if (v.setWin.includes(v.setLose)) throw new Error('A winner can’t also get the hat.');
+        const any = Object.keys(tot).length > 0; if (!any && !v.setWin.length && !many) throw new Error('Add some scores, or pick who won.');
+        const mid = m ? id : uid(), ops = [put('matches', { made: Date.now(), rules: [E.clone(E.RULES[0])], ...m, id: mid, name: v.name, date: v.date, notes: v.notes, players: played, setWin: v.setWin.length ? v.setWin : null, setLose: v.setLose || null, status: 'done', past: true })];
         if (!many && (any || r)) {
           if (!any) ops.push(del('rounds', r.id));
           else {
@@ -878,12 +886,12 @@ const A = {
   finish(id) {
     const m = docs.matches[id], c = season().calc[id], who = l => l.map(p => [p, nameOf(p)]), f = [];
     f.push({ type: 'html', html: board(c, m) });
-    if (c.top.length > 1) f.push({ k: 'winPick', label: 'Tied at the top. Who takes the Bear Claw?', type: 'select', options: [['', 'Leave it tied'], ...who(c.top)], hint: 'Can’t agree? Use the spinner first.' });
-    if (c.low.length > 1) f.push({ k: 'losePick', label: 'Tied for last. Who wears the hat?', type: 'select', options: [['', 'Nobody'], ...who(c.low)] });
+    if (c.top.length > 1) f.push({ k: 'winPick', label: 'It’s a tie for first', type: 'select', options: [['', 'Share the win'], ...c.top.map(p => [p, nameOf(p) + ' won a play-off'])], hint: 'A shared win counts for everyone who tied.' });
+    if (c.low.length > 1) f.push({ k: 'losePick', label: 'Tied for last. Who wears the hat?', type: 'select', options: [['', 'Decide or spin for it next'], ...who(c.low), ['none', 'Nobody']] });
     form({ title: 'Finish ' + esc(m.name), value: m, fields: f, save: 'Finish match', onSave(v) {
       commit([...['winPick', 'losePick'].filter(k => k in v).map(k => set('matches', id, [k], v[k] || null)), set('matches', id, ['status'], 'done')]);
       const d = season().calc[id]; slash();
-      popup(`<div class="in" style="text-align:center;justify-items:center"><img src="${TROPHY}" alt="" style="height:230px"><h1>${d.winner ? esc(nameOf(d.winner)) + ' takes the Bear Claw' : 'It’s a tie'}</h1>${d.loser ? `<p>${esc(nameOf(d.loser))} gets the pink hat, and has to sign it.</p>` : ''}<div class="row wrap">${btn('shut', 'Done', 'alt')}${d.loser ? btn('sign:' + id, 'Sign the hat') : ''}</div></div>`); return true;
+      popup(`<div class="in" style="text-align:center;justify-items:center"><img src="${TROPHY}" alt="" style="height:230px"><h1>${esc(names(d.winners))} ${d.winners.length > 1 ? 'share' : 'takes'} the Bear Claw</h1>${d.loser ? `<p>${esc(nameOf(d.loser))} gets the pink hat, and has to sign it.</p>` : d.low.length > 1 && docs.matches[id].losePick !== 'none' ? `<p>${esc(names(d.low))} tied for last. One of them has to wear the hat.</p>` : ''}<div class="row wrap">${btn('shut', 'Done', 'alt')}${d.loser ? btn('sign:' + id, 'Sign the hat') : d.low.length > 1 && docs.matches[id].losePick !== 'none' ? btn('spinfor:lose:' + id, 'Spin for the hat') : ''}</div></div>`); return true;
     } });
   },
   reopen(id) { commit([set('matches', id, ['status'], 'live')]); },
