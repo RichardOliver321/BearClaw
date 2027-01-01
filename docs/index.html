@@ -116,6 +116,7 @@ blockquote{margin:0;font-family:"Alfa Slab One",Rockwell,Georgia,serif;font-size
 .avs{display:flex;flex:none}.avs .av+.av{margin-left:-12px;box-shadow:0 0 0 2px var(--card)}
 .album+.album{border-top:2px solid var(--line);padding-top:20px}.album h2 a{text-decoration:none}.album h2 a:hover{text-decoration:underline}
 .pic span:empty{display:none}
+.srow>.duo{grid-template-columns:repeat(2,minmax(0,1fr))}
 
 </style>
 </head>
@@ -270,14 +271,18 @@ const Engine = (() => {
     return { list: ms, calc, hats, hat };
   }
 
+  /* "Before the app" is a date. A player's past total covers every match before it, listed or not,
+     so listing an old match fills in one of those wins instead of adding another. */
+  const START = '2027-01-01';
+  const isOld = (docs, m) => { const s = ((docs.meta || {}).app || {}).since || START; return String(m.date) < s || (!!(m.past || m.imported) && String(m.date) === s); };
   function stats(docs, sea) {
     const out = {};
-    Object.keys(docs.players || {}).forEach(p => { out[p] = { pid: p, matches: 0, wins: +docs.players[p].pastWins || 0, hats: sea.hats.filter(h => h.pid === p).length + (+docs.players[p].pastHats || 0), rounds: 0, bp: 0, sf: 0, sfN: 0, keys: {}, form: [], best: null, low: null, bestBp: null, courses: {} }; });
+    Object.keys(docs.players || {}).forEach(p => { out[p] = { pid: p, matches: 0, wins: 0, hats: 0, oldWins: [], oldHats: 0, moreWins: 0, moreHats: 0, rounds: 0, bp: 0, sf: 0, sfN: 0, keys: {}, form: [], best: null, low: null, bestBp: null, courses: {} }; });
     sea.list.forEach(m => {
       const c = sea.calc[m.id];
       m.players.forEach(p => {
         const o = out[p]; if (!o || !c.known) return;
-        if (m.status === 'done') { o.matches++; if (c.winners.includes(p)) o.wins++; }
+        if (m.status === 'done') { o.matches++; if (c.winners.includes(p)) { o.wins++; if (isOld(docs, m)) o.oldWins.push(m); } }
         c.rounds.forEach(x => {
           const b = x.by[p]; if (!x.played || !(b.played || b.imported || x.events.some(e => e.pid === p))) return;
           const at = { m: m.id, r: x.round.id };
@@ -290,6 +295,12 @@ const Engine = (() => {
           x.events.filter(e => e.pid === p).forEach(e => { o.keys[e.key] = (o.keys[e.key] || 0) + 1; });
         });
       });
+    });
+    sea.hats.forEach(h => { const o = out[h.pid]; if (o) { o.hats++; if (isOld(docs, h.match || { date: h.date, past: true })) o.oldHats++; } });
+    Object.values(out).forEach(o => {
+      const q = docs.players[o.pid];
+      o.moreWins = Math.max(0, (+q.pastWins || 0) - o.oldWins.length); o.wins += o.moreWins;
+      o.moreHats = Math.max(0, (+q.pastHats || 0) - o.oldHats); o.hats += o.moreHats;
     });
     return out;
   }
@@ -381,7 +392,7 @@ const Engine = (() => {
   }
   const defaultPar = () => [4, 4, 3, 5, 4, 4, 3, 5, 4, 4, 4, 3, 5, 4, 4, 3, 5, 4];
   const defaultSi = () => [7, 3, 15, 11, 1, 9, 17, 13, 5, 8, 4, 16, 12, 2, 10, 18, 14, 6];
-  return { RULES, clone, num, holesOf, ruleOf, ruleHoles, shotsOn, stableford, pinkHolder, hasData, matchCalc, season, stats, patch, applyOps, parseTable, parseDate, importRows, defaultPar, defaultSi };
+  return { RULES, clone, num, holesOf, ruleOf, ruleHoles, shotsOn, stableford, pinkHolder, hasData, matchCalc, season, stats, isOld, patch, applyOps, parseTable, parseDate, importRows, defaultPar, defaultSi };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;
 
@@ -665,7 +676,7 @@ const VIEWS = {
   },
   matches() {
     const l = [...season().list].reverse();
-    return `<div class="row between wrap"><h1>Matches</h1><div class="row wrap">${btn('past', 'Add a past match', 'alt')}${btn('match', 'New match')}</div></div>${l.length ? `<div class="grid">${l.map(matchCard).join('')}</div>` : empty('No matches yet.')}`;
+    return `<div class="row between wrap"><h1>Matches</h1><div class="row wrap">${btn('oldwins', 'Past wins', 'alt')}${btn('past', 'Add a past match', 'alt')}${btn('match', 'New match')}</div></div>${l.length ? `<div class="grid">${l.map(matchCard).join('')}</div>` : empty('No matches yet.')}`;
   },
   match(id) {
     const m = docs.matches[id]; if (!m) return empty('That match is gone.', '<a class="btn" href="#matches">All matches</a>');
@@ -688,7 +699,7 @@ const VIEWS = {
   },
   players() {
     const st = E.stats(docs, season());
-    return `<div class="row between"><h1>Players</h1>${btn('player', 'Add player')}</div><div class="grid">${people().map(p => `<a class="card row" href="#player-${p.id}">${av(p.id, 'm')}<span class="grow"><span class="nm">${esc(p.name)}</span>${p.nick ? `<br><span class="soft sm">${esc(p.nick)}</span>` : ''}<br><span class="sm">${plural(st[p.id].wins, 'win')}, ${plural(st[p.id].hats, 'hat')}, ${sign(st[p.id].bp)} bear points</span></span></a>`).join('')}</div>`;
+    return `<div class="row between"><h1>Players</h1><div class="row wrap">${btn('oldwins', 'Past wins', 'alt')}${btn('player', 'Add player')}</div></div><div class="grid">${people().map(p => `<a class="card row" href="#player-${p.id}">${av(p.id, 'm')}<span class="grow"><span class="nm">${esc(p.name)}</span>${p.nick ? `<br><span class="soft sm">${esc(p.nick)}</span>` : ''}<br><span class="sm">${plural(st[p.id].wins, 'win')}, ${plural(st[p.id].hats, 'hat')}, ${sign(st[p.id].bp)} bear points</span></span></a>`).join('')}</div>`;
   },
   player(id) {
     const p = P(id); if (!p) return empty('That player is gone.', '<a class="btn" href="#players">All players</a>');
@@ -697,9 +708,9 @@ const VIEWS = {
     const keys = [...E.RULES, ...Object.values(docs.rules), ...s.list.flatMap(m => m.rules)].reduce((a, r) => (a[r.key || r.id] = a[r.key || r.id] || r.name, a), {});
     const fav = Object.entries(o.courses).sort((a, b) => b[1] - a[1]), qs = Object.values(docs.quotes).filter(q => q.pid === id), md = mediaBy(x => (x.players || []).includes(id));
     return `<div class="row wrap">${av(id, 'l')}<div class="grow"><h1>${esc(p.name)}</h1><p class="soft">${p.nick ? esc(p.nick) + '. ' : ''}Handicap ${p.hcp ?? 'not set'}${s.hat === id ? '. Currently in the pink hat' : ''}</p></div>${btn('player:' + id, 'Edit profile', 'alt')}</div>
-    <div class="stats">${st(o.wins, 'Bear Claw wins')}${st(o.matches, 'Matches finished')}${st(o.hats, 'Pink hats')}${st(sign(o.bp), 'Bear Points, all time')}${o.sfN ? st((o.sf / o.sfN).toFixed(1), 'Average Stableford, 18 holes') : ''}${link(o.best, 'Best Stableford')}${link(o.low, 'Lowest gross, 18 holes')}${link(o.bestBp, 'Most Bear Points in a round')}</div>
+    <div class="stats">${st(o.wins, 'Bear Claw wins')}${st(o.matches, 'Matches recorded')}${st(o.hats, 'Pink hats')}${st(sign(o.bp), 'Bear Points, all time')}${o.sfN ? st((o.sf / o.sfN).toFixed(1), 'Average Stableford, 18 holes') : ''}${link(o.best, 'Best Stableford')}${link(o.low, 'Lowest gross, 18 holes')}${link(o.bestBp, 'Most Bear Points in a round')}</div>
     <div class="two"><div class="stack">${f.length ? `<section class="card"><h3>Stableford points, last ${plural(f.length, 'round')} (best ${top})</h3><div class="bars ${f.length > 6 ? 'many' : ''}">${f.map(x => `<a href="#round-${x.r}" style="height:${Math.max(2, x.sf / top * 100)}%" data-t="${esc(x.name)}: ${x.sf}" aria-label="${esc(x.name)}: ${x.sf} points"></a>`).join('')}</div><div class="row between soft sm"><span>${day(f[0].date)}</span><span>${f.length > 1 ? day(f[f.length - 1].date) : ''}</span></div></section>` : ''}
-    <section><h2>Matches</h2>${ms.map(m => { const c = s.calc[m.id]; return `<a class="line" style="grid-template-columns:44px minmax(0,1fr) auto" href="#match-${m.id}"><span class="big">${c.played ? ['', '1st', '2nd', '3rd'][c.place[id]] || c.place[id] + 'th' : c.winners.includes(id) ? '1st' : '–'}</span><span class="nm">${esc(m.name)}<br><span class="soft sm">${day(m.date)}</span></span><span class="r sm">${c.played ? parts(c.tot[id], c.tot[id].blank).replace(', ', '<br>') : 'Result only'}</span></a>`; }).join('') || '<p class="soft">No matches yet.</p>'}</section></div>
+    <section><h2>Matches</h2>${ms.map(m => { const c = s.calc[m.id]; return `<a class="line" style="grid-template-columns:44px minmax(0,1fr) auto" href="#match-${m.id}"><span class="big">${c.played ? ['', '1st', '2nd', '3rd'][c.place[id]] || c.place[id] + 'th' : c.winners.includes(id) ? '1st' : '–'}</span><span class="nm">${esc(m.name)}<br><span class="soft sm">${day(m.date)}</span></span><span class="r sm">${c.played ? parts(c.tot[id], c.tot[id].blank).replace(', ', '<br>') : 'Result only'}</span></a>`; }).join('') || (o.moreWins || o.moreHats ? '' : '<p class="soft">No matches yet.</p>')}${o.moreWins || o.moreHats ? `<div class="card row between wrap"><span><b>Before the app:</b> ${[o.moreWins && plural(o.moreWins, ms.length ? 'more win' : 'win'), o.moreHats && plural(o.moreHats, ms.length ? 'more hat' : 'hat')].filter(Boolean).join(' and ')}, no match details</span>${btn('oldwins', 'Change', 'alt')}</div>` : ''}</section></div>
     <div class="stack"><section class="card"><h3>What they win and lose points for</h3>${Object.entries(o.keys).filter(([k]) => k !== 'adj').sort((a, b) => b[1] - a[1]).map(([k, n]) => `<div class="row between"><span>${esc(keys[k] || k)}</span><b>${n}</b></div>`).join('') || '<p class="soft">Nothing yet.</p>'}</section>${fav.length ? `<section class="card"><h3>Courses played</h3>${fav.map(([k, n]) => `<div class="row between"><span>${esc(k)}</span><span>${plural(n, 'round')}</span></div>`).join('')}</section>` : ''}${qs.map(quoteCard).join('')}${md.length ? pics(md) : ''}</div></div>`;
   },
   hall() {
@@ -707,9 +718,9 @@ const VIEWS = {
     const rec = (title, f, unit, low) => { const l = st.map(o => [o.pid, f(o)]).filter(x => x[1] != null && (low || x[1] > 0)); if (!l.length) return ''; const v = (low ? Math.min : Math.max)(...l.map(x => x[1])), w = l.filter(x => x[1] === v).map(x => x[0]); return `<div class="card row">${av(w[0], 'm')}<div class="grow"><span class="soft sm">${title}</span><br><b>${esc(w.map(x => nameOf(x)).join(' and '))}</b></div><div class="r"><span class="big" style="font-size:30px">${v}</span>${unit ? `<br><span class="soft sm">${unit}</span>` : ''}</div></div>`; };
     const champs = [...s.list].reverse().filter(m => m.status === 'done' && s.calc[m.id].winners.length), pl = Object.values(docs.plaques);
     const k = n => o => o.keys[n] || 0;
-    return `<div class="row between wrap"><h1>Hall of fame</h1>${btn('plaque', 'Add a plaque')}</div><div class="grid">${rec('Most Bear Claw wins', o => o.wins, 'wins')}${rec('Most Bear Points, all time', o => o.bp)}${rec('Most Bear Points in a round', o => o.bestBp && o.bestBp.v)}${rec('Best Stableford round', o => o.best && o.best.v, 'points')}${rec('Lowest gross, 18 holes', o => o.low && o.low.v, 'shots', true)}${rec('King of the long drive', k('drive'), 'drives')}${rec('Closest to the pin', k('pin'), 'pins')}${rec('Beach bear (sandies)', k('sandy'), 'sandies')}${rec('Most pink balls lost', k('pink'), 'balls')}${rec('Most time in the pink hat', o => o.hats, 'hats')}</div>
+    return `<div class="row between wrap"><h1>Hall of fame</h1><div class="row wrap">${btn('oldwins', 'Past wins', 'alt')}${btn('plaque', 'Add a plaque')}</div></div><div class="grid">${rec('Most Bear Claw wins', o => o.wins, 'wins')}${rec('Most Bear Points, all time', o => o.bp)}${rec('Most Bear Points in a round', o => o.bestBp && o.bestBp.v)}${rec('Best Stableford round', o => o.best && o.best.v, 'points')}${rec('Lowest gross, 18 holes', o => o.low && o.low.v, 'shots', true)}${rec('King of the long drive', k('drive'), 'drives')}${rec('Closest to the pin', k('pin'), 'pins')}${rec('Beach bear (sandies)', k('sandy'), 'sandies')}${rec('Most pink balls lost', k('pink'), 'balls')}${rec('Most time in the pink hat', o => o.hats, 'hats')}</div>
     ${pl.length ? `<section><h2>Plaques</h2><div class="grid">${pl.map(x => `<div class="card stack tight"><div class="row">${av(x.pid)}<b class="grow">${esc(nameOf(x.pid, 'Everyone'))}</b><button class="link sm" data-a="plaque:${x.id}">Edit</button></div><h2>${esc(x.name)}</h2><p>${esc(x.text)}</p><p class="soft sm">${day(x.date)}</p></div>`).join('')}</div></section>` : ''}
-    <section><h2>Champions</h2>${champs.map(m => `<a class="line" style="grid-template-columns:auto minmax(0,1fr) auto" href="#match-${m.id}">${avs(s.calc[m.id].winners)}<span class="nm">${esc(names(s.calc[m.id].winners))}</span><span class="r sm">${esc(m.name)}<br><span class="soft">${day(m.date)}</span></span></a>`).join('') || empty('Finish a match and the winner goes here.')}</section>`;
+    <section><h2>Champions</h2>${champs.map(m => `<a class="line" style="grid-template-columns:auto minmax(0,1fr) auto" href="#match-${m.id}">${avs(s.calc[m.id].winners)}<span class="nm">${esc(names(s.calc[m.id].winners))}</span><span class="r sm">${esc(m.name)}<br><span class="soft">${day(m.date)}</span></span></a>`).join('') || (st.some(o => o.moreWins) ? '' : empty('Finish a match and the winner goes here.'))}${st.some(o => o.moreWins) ? `<h3>Before the app, no match details</h3>${st.filter(o => o.moreWins).sort((a, b) => b.moreWins - a.moreWins).map(o => `<a class="line" style="grid-template-columns:36px minmax(0,1fr) auto" href="#player-${o.pid}">${av(o.pid)}<span class="nm">${esc(nameOf(o.pid))}</span><span>${plural(o.moreWins, 'win')}</span></a>`).join('')}` : ''}</section>`;
   },
   hat() {
     const s = season(), l = [...s.hats].reverse(), unsigned = l.filter(h => !(h.sign && h.sign.signature));
@@ -732,7 +743,7 @@ const VIEWS = {
   },
   more() {
     const l = [['hall', 'Hall of fame', 'Records, champions and plaques'], ['hat', 'Pink hat', 'Who lost, wore it and signed it'], ['photos', 'Photos and videos', 'And every scorecard'], ['quotes', 'Quotes', 'Things said on the course'], ['rules', 'Rules', 'Add, change and remove rules'], ['courses', 'Golf courses', 'Pars and stroke index']];
-    return `<h1>More</h1><div class="grid">${l.map(([h, t, s]) => `<a class="card" href="#${h}"><h2>${t}</h2><p class="soft">${s}</p></a>`).join('')}</div><section class="card"><h2>Past results and backup</h2><p>Add old matches one at a time, or paste a whole list from a spreadsheet.</p><div class="row wrap">${btn('past', 'Add a past match')}${btn('import', 'Paste from a spreadsheet', 'alt')}${btn('export:csv', 'Results as a spreadsheet', 'alt')}${btn('export:json', 'Full backup', 'alt')}</div></section><section class="card"><h2>This device</h2><p>Signed in as <b>${esc(nameOf(me, 'nobody'))}</b>.</p><div class="row wrap">${btn('who', 'Switch player', 'alt')}${DEMO ? btn('reset', 'Reset the sample data', 'alt') : btn('invite', 'Family sign-in links') + (GS ? '' : btn('keeplink', 'Stay signed in on this device', 'alt')) + btn('leave', 'Sign out', 'alt')}</div></section>`;
+    return `<h1>More</h1><div class="grid">${l.map(([h, t, s]) => `<a class="card" href="#${h}"><h2>${t}</h2><p class="soft">${s}</p></a>`).join('')}</div><section class="card"><h2>Past results and backup</h2><p>Just know how many each of you won? Enter the numbers. You can also add old matches one at a time, or paste a list from a spreadsheet.</p><div class="row wrap">${btn('oldwins', 'Enter past wins')}${btn('past', 'Add a past match', 'alt')}${btn('import', 'Paste from a spreadsheet', 'alt')}${btn('export:csv', 'Results as a spreadsheet', 'alt')}${btn('export:json', 'Full backup', 'alt')}</div></section><section class="card"><h2>This device</h2><p>Signed in as <b>${esc(nameOf(me, 'nobody'))}</b>.</p><div class="row wrap">${btn('who', 'Switch player', 'alt')}${DEMO ? btn('reset', 'Reset the sample data', 'alt') : btn('invite', 'Family sign-in links') + (GS ? '' : btn('keeplink', 'Stay signed in on this device', 'alt')) + btn('leave', 'Sign out', 'alt')}</div></section>`;
   },
 };
 const ruleSum = r => ({ award: () => `${sign(+r.pts || 0)} ${Math.abs(r.pts) === 1 ? 'point' : 'points'} ${{ all: 'on any hole', par3: 'on par 3s', par4: 'on par 4s', par5: 'on par 5s' }[r.holes] || 'on ' + esc(r.holes)}${r.multi ? ', several players can earn it' : ''}`, pink: () => `${sign(+r.pts || 0)} each time it is lost`, boost: () => `+${esc(r.strokes)} shots`, scale: () => `×${esc(r.mult)} for last place from round 2`, double: () => ({ both: 'Doubles Stableford and Bear Points', bear: 'Doubles Bear Points only', sf: 'Doubles Stableford only' }[r.applies]), stableford: () => (r.counts === false ? 'Shown, but not part of the final score' : 'Added to Bear Points for the final score'), note: () => 'Scored by hand' }[r.kind] || (() => ''))();
@@ -878,9 +889,26 @@ const A = {
     form({ title: 'Overall scores', save: 'Save', fields: [{ type: 'html', html: `<p class="soft">Fill in what you know and leave the rest blank. These replace anything worked out from the holes.</p>${m.players.map(p => scoreRow(p, (r.totals || {})[p])).join('')}` }],
       onSave(v, el) { commit(m.players.map(p => set('rounds', id, ['totals', p], readRow(el, p)))); ui.tab = 'points'; render(); } });
   },
+  /* Everyone's totals from before the app, on one screen. */
+  oldwins() {
+    const s = season(), all = E.stats(docs, s), ps = people(), since = day(((docs.meta.app || {}).since) || '2027-01-01');
+    const days = {}; s.list.forEach(m => { (days[m.date] = days[m.date] || []).push(m); });
+    const twins = Object.values(days).filter(l => l.length > 1);
+    form({ title: 'Past wins', fields: [{ type: 'html', html: `<p>How many did each of you win in total before ${since}? No scores needed.</p><p class="soft sm">Include the old matches already listed in the app. They’re part of this number, so nothing is counted twice.</p>${ps.map(p => { const o = all[p.id], v = (n, l) => (n == null && !l ? '' : Math.max(+n || 0, l)); return `<div class="srow"><span class="b row">${av(p.id)}${esc(p.name)}</span><div class="duo"><label>Wins<input type="number" inputmode="numeric" name="w${p.id}" aria-label="Past wins, ${esc(p.name)}" value="${v(p.pastWins, o.oldWins.length)}"></label><label>Pink hats<input type="number" inputmode="numeric" name="t${p.id}" aria-label="Past pink hats, ${esc(p.name)}" value="${v(p.pastHats, o.oldHats)}"></label></div>${o.oldWins.length ? `<p class="soft sm">Already listed: ${esc(o.oldWins.map(m => m.name).join(', '))}</p>` : ''}</div>`; }).join('')}${twins.length ? `<div class="card" style="background:var(--pale)"><b>Same match added twice?</b><p class="sm">These share a date. If two are the same match, open one and delete it.</p>${twins.map(l => `<p class="sm">${day(l[0].date)}: ${l.map(m => `<a href="#match-${m.id}">${esc(m.name)}</a>`).join(', ')}</p>`).join('')}</div>` : ''}` }],
+      onSave(v, el) {
+        const ops = [];
+        ps.forEach(p => [['w', 'pastWins', all[p.id].oldWins.length, 'wins'], ['t', 'pastHats', all[p.id].oldHats, 'pink hats']].forEach(([a, k, listed, word]) => {
+          const i = el.elements[a + p.id], n = E.num(i.value);
+          if (i.validity.badInput || (n != null && !(Number.isInteger(n) && n >= 0 && n < 1000))) throw new Error(`Past ${word} for ${p.name} should be a whole number.`);
+          if ((n || 0) < listed) throw new Error(`${p.name} already has ${listed} past ${word} listed in the app, so the total can’t be lower. Edit or delete the match if it’s wrong.`);
+          if (n !== (p[k] ?? null)) ops.push(set('players', p.id, [k], n));
+        }));
+        if (ops.length) commit(ops); toast('Past wins saved.');
+      } });
+  },
   /* An old match: the overall scores if you have them, or just who won. */
   past(id) {
-    const m = docs.matches[id], rs = m ? roundsOf(id) : [], r = rs[0], many = rs.length > 1, ps = people(), list = ps.map(p => [p.id, p.name]);
+    const m = docs.matches[id], rs = m ? roundsOf(id) : [], r = rs[0], many = rs.length > 1, ps = people(), list = ps.map(p => [p.id, p.name]); let sure = '';
     form({
       title: m ? 'Edit result' : 'Add a past match', value: m ? { ...m, course: r ? r.courseName : '', setWin: [].concat(m.setWin || []) } : {}, save: m ? 'Save' : 'Add match',
       fields: [{ k: 'name', label: 'Name', req: 1, ph: 'Winter Growl' }, { k: 'date', label: 'Date', type: 'date', req: 1, hint: 'Not sure? Pick the closest you can remember.' }, ...(many ? [] : [{ k: 'course', label: 'Golf course, if you know it' }]),
@@ -894,6 +922,7 @@ const A = {
         if (v.setLose && !played.includes(v.setLose)) throw new Error(nameOf(v.setLose) + ' got the hat, so tick them as a player too.');
         if (v.setWin.includes(v.setLose)) throw new Error('A winner can’t also get the hat.');
         const any = Object.keys(tot).length > 0; if (!any && !v.setWin.length && !many) throw new Error('Add some scores, or pick who won.');
+        const twin = !m && sure !== v.date && Object.values(docs.matches).find(x => x.date === v.date); if (twin) { sure = v.date; throw new Error(`“${twin.name}” is already on that date. If this is a different match, press Add match again.`); }
         const mid = m ? id : uid(), ops = [put('matches', { made: Date.now(), rules: [E.clone(E.RULES[0])], ...m, id: mid, name: v.name, date: v.date, notes: v.notes, players: played, setWin: v.setWin.length ? v.setWin : null, setLose: v.setLose || null, status: 'done', past: true })];
         if (!many && (any || r)) {
           if (!any) ops.push(del('rounds', r.id));
@@ -945,8 +974,8 @@ const A = {
   },
   player(id) {
     const p = P(id), played = p && Object.values(docs.matches).some(m => m.players.includes(id)), n = people().length;
-    form({ title: p ? 'Edit profile' : 'Add player', value: p || { color: COLORS[n % COLORS.length] }, fields: [{ k: 'name', label: 'Name', req: 1 }, { k: 'nick', label: 'Nickname' }, { k: 'hcp', label: 'Handicap', type: 'number' }, { k: 'pastWins', label: 'Wins from before the app', type: 'number', hint: 'Only count matches you haven’t added here.' }, { k: 'pastHats', label: 'Pink hats from before the app', type: 'number' }, { k: 'pic', label: 'Photo', type: 'file', accept: 'image/*' }, { k: 'color', label: 'Colour', type: 'color' }, ...(p ? [{ k: 'away', label: 'Leave out of new matches', type: 'check' }] : [])],
-      async onSave(v) { const { pic, ...d } = v; if ([d.pastWins, d.pastHats].some(n => n != null && !(Number.isInteger(n) && n >= 0))) throw new Error('Wins and hats should be whole numbers.'); if (pic[0]) d.photo = await square(pic[0]); const x = { ...p, ...d, id: p ? id : 'p' + uid() }; commit([put('players', x)]); },
+    form({ title: p ? 'Edit profile' : 'Add player', value: p || { color: COLORS[n % COLORS.length] }, fields: [{ k: 'name', label: 'Name', req: 1 }, { k: 'nick', label: 'Nickname' }, { k: 'hcp', label: 'Handicap', type: 'number' }, { k: 'pic', label: 'Photo', type: 'file', accept: 'image/*' }, { k: 'color', label: 'Colour', type: 'color' }, ...(p ? [{ k: 'away', label: 'Leave out of new matches', type: 'check' }] : [])],
+      async onSave(v) { const { pic, ...d } = v; if (pic[0]) d.photo = await square(pic[0]); const x = { ...p, ...d, id: p ? id : 'p' + uid() }; commit([put('players', x)]); },
       onDelete: p && !played && (() => { commit([del('players', id)], true); go('players'); }) });
   },
   quote(id, mid) { const q = docs.quotes[id]; form({ title: q ? 'Edit quote' : 'Add a quote', value: q || { matchId: mid || (season().list.filter(m => m.status !== 'done').pop() || {}).id, date: today() }, fields: [{ k: 'text', label: 'What was said', type: 'area', req: 1 }, { k: 'pid', label: 'Who said it', type: 'select', options: playerOpts('Somebody') }, { k: 'matchId', label: 'Match', type: 'select', options: matchOpts() }, { k: 'date', label: 'Date', type: 'date' }], onSave(v) { commit([put('quotes', { made: Date.now(), ...q, ...v, id: q ? id : uid() })]); }, onDelete: q && (() => commit([del('quotes', id)])) }); },
